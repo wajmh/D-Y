@@ -94,6 +94,7 @@ static float Power_GetBatteryCanVoltage(uint8_t batteryIndex);
 static void Power_UpdateBatteryAlarmStatuses(void);
 static float Power_GetBalancedVoltageDiff(void);
 static void Power_MaintainChargeModeVbusPower(uint8_t battery1Present, uint8_t battery2Present);
+static uint8_t Power_ReadCurrentRechargeMosMask(void);
 static uint8_t Power_GetRechargeMaskByCanVoltage(uint8_t battery1Ready, uint8_t battery2Ready);
 static void Power_SetRechargeMos(uint8_t mask);
 static void Power_SetChargeMos(uint8_t mask, uint8_t battery1Present, uint8_t battery2Present);
@@ -1169,7 +1170,7 @@ uint8_t Power_IsBatteryPhysicallyPresent(uint8_t batteryIndex)
 {
   uint8_t canAlive;
   uint8_t otherBatteryIndex;
-  uint8_t otherDischarging;
+  uint8_t otherHealthyDischarging;
 
   if ((batteryIndex < 1U) || (batteryIndex > 2U))
   {
@@ -1181,13 +1182,14 @@ uint8_t Power_IsBatteryPhysicallyPresent(uint8_t batteryIndex)
   /*
    * 电池物理在位判定：
    * 1. 只要 CAN 保持在线通信，说明电池物理插入且处于开机通信状态，判定为在位 (1)；
-   * 2. 若 CAN 掉线，需区分单电池放电与双电池并联放电：
-   *    - 若当前处于放电状态 (POWER_BATTERY_STATE_DISCHARGE)，且另一路电池未处于放电态（单电池放电）：
-   *      这是系统唯一的动力来源，判定为物理在位 (1)，让状态机进入 CAN_COMM_LOST (0x01)
-   *      保持放电动力不断电，并通知小脑受控下蹲，杜绝粗暴断电摔狗；
-   *    - 若双路电池此前均处于放电状态 (双电池并联放电)：
-   *      某路 CAN 掉线说明该电池极大概率已被物理热拔出。
-   *      此时另一路电池健康在线，足以独立支撑系统运行；为杜绝放电/回充 MOS 持续导通导致空插座带电
+   * 2. 若 CAN 掉线，需区分单电池/双路同时掉线与单边热拔出：
+   *    - 若当前处于放电状态 (POWER_BATTERY_STATE_DISCHARGE)，且另一路并未处于“CAN在线且放电中”：
+   *      （含单电池放电 CAN 掉线，以及双电池并联放电时两路 CAN 同时掉线两种情况）
+   *      判定为物理在位 (1)，让状态机进入 OFFLINE (0x01) 保持放电与回充不断电，并通知小脑受控下蹲，
+   *      杜绝粗暴断电摔狗与丢失反电动势吸收回路；
+   *    - 若双路电池此前均处于放电状态，且另一路电池仍然“CAN在线且放电中”：
+   *      某路单独 CAN 掉线说明该电池极大概率已被物理热拔出。
+   *      此时另一路健康在线电池足以独立支撑系统运行；为杜绝放电/回充 MOS 持续导通导致空插座带电
    *      以及后续热插入失去压差防倒灌保护，此处坚决判定为不在位 (0)，
    *      促使状态机立即关断该路全部 MOS 并复位为 OFF；
    * 3. 其它非放电状态下 CAN 超时均判定为不在位 (0)。
@@ -1198,10 +1200,12 @@ uint8_t Power_IsBatteryPhysicallyPresent(uint8_t batteryIndex)
   }
 
   otherBatteryIndex = (batteryIndex == 1U) ? 2U : 1U;
-  otherDischarging = (((otherBatteryIndex == 1U) ? battery1Control.state : battery2Control.state) == POWER_BATTERY_STATE_DISCHARGE) ? 1U : 0U;
+  otherHealthyDischarging =
+      ((((otherBatteryIndex == 1U) ? battery1Control.state : battery2Control.state) == POWER_BATTERY_STATE_DISCHARGE) &&
+       (Power_IsBatteryCanAlive(otherBatteryIndex) != 0U)) ? 1U : 0U;
 
   if ((((batteryIndex == 1U) ? battery1Control.state : battery2Control.state) == POWER_BATTERY_STATE_DISCHARGE) &&
-      (otherDischarging == 0U))
+      (otherHealthyDischarging == 0U))
   {
     return 1U;
   }
@@ -1305,15 +1309,33 @@ static float Power_GetBalancedVoltageDiff(void)
   return 0.0f;
 }
 
+static uint8_t Power_ReadCurrentRechargeMosMask(void)
+{
+  uint8_t mask = 0U;
+
+  if (HAL_GPIO_ReadPin(BAT1_RECHARGE_MOS_GPIO_Port, BAT1_RECHARGE_MOS_Pin) == POWER_SWITCH_ON)
+  {
+    mask |= 0x01U;
+  }
+  if (HAL_GPIO_ReadPin(BAT2_RECHARGE_MOS_GPIO_Port, BAT2_RECHARGE_MOS_Pin) == POWER_SWITCH_ON)
+  {
+    mask |= 0x02U;
+  }
+
+  return mask;
+}
+
 static uint8_t Power_GetRechargeMaskByCanVoltage(uint8_t battery1Ready, uint8_t battery2Ready)
 {
   float voltageDiff;
   uint32_t now = HAL_GetTick();
+  uint8_t bat1CanAlive = Power_IsBatteryCanAlive(1U);
+  uint8_t bat2CanAlive = Power_IsBatteryCanAlive(2U);
 
   if ((battery1Ready != 0U) && (battery2Ready != 0U))
   {
     /* 必须双路 CAN 均在线，平衡态与电芯压差才具备防倒灌评估价值 */
-    if ((Power_IsBatteryCanAlive(1U) != 0U) && (Power_IsBatteryCanAlive(2U) != 0U))
+    if ((bat1CanAlive != 0U) && (bat2CanAlive != 0U))
     {
       /* 若此前在双路在线状态下已确认达成压差平衡，维持全回充模式 */
       if (rechargeCurrentOnlyMode != 0U)
@@ -1352,34 +1374,35 @@ static uint8_t Power_GetRechargeMaskByCanVoltage(uint8_t battery1Ready, uint8_t 
     }
 
     /*
-     * 边界保护：若此前处于双电放电，但其中任一电池 CAN 掉线：
-     * 1. 立即重置平衡标志与消抖计时器，禁止全开双路回充；
-     * 2. 仅关断掉线电池的回充 MOS，保持健康在线电池的回充 MOS 导通（用于吸收电机反电动势）；
-     * 3. 掉线电池放电/回充 MOS 均被关断，母线间绝无环流风险，在线电池可安全吸收再生制动回充能量。
+     * 边界保护：双路均处于主放电态，但发生 CAN 掉线：
+     * 1. 重置平衡标志与消抖计时器，防止未知压差状态下盲开未平衡低压侧回充 MOS；
+     * 2. 若仅单路 CAN 在线，保持健康在线电池的回充 MOS 导通；
+     * 3. 若双路 CAN 同时掉线，保持掉线前已导通的回充 MOS 状态不关闭，确保持续吸收电机反电动势。
      */
     rechargeCurrentOnlyMode = 0U;
     rechargeBalanceSteadyStartTick = 0U;
 
-    if (Power_IsBatteryCanAlive(1U) != 0U)
+    if (bat1CanAlive != 0U)
     {
       return 0x01U;
     }
-    if (Power_IsBatteryCanAlive(2U) != 0U)
+    if (bat2CanAlive != 0U)
     {
       return 0x02U;
     }
-    return 0x00U;
+    return Power_ReadCurrentRechargeMosMask();
   }
 
   rechargeCurrentOnlyMode = 0U;
   rechargeBalanceSteadyStartTick = 0U;
 
-  if ((battery1Ready != 0U) && (Power_IsBatteryCanAlive(1U) != 0U))
+  /* 单电池放电态：无跨电池倒灌风险，无论 CAN 是否掉线均保持在位放电电池的回充 MOS 导通 */
+  if (battery1Ready != 0U)
   {
     return 0x01U;
   }
 
-  if ((battery2Ready != 0U) && (Power_IsBatteryCanAlive(2U) != 0U))
+  if (battery2Ready != 0U)
   {
     return 0x02U;
   }
