@@ -1078,19 +1078,20 @@ void FDCAN_IAP_JumpToBootloader(void)
   /* 2. 停用 ADC 采集，防止带载干扰及 DMA 悬挂中断 */
   ADC2_StopDMA();
 
-  /* 3. 关闭反电势泄放 PWM 定时器 (TIM8 互补输出) */
+  /* 3. 关闭反电势泄放 PWM 定时器 (TIM8_CH2 单路输出) */
   __HAL_TIM_MOE_DISABLE_UNCONDITIONALLY(&htim8);
   (void)HAL_TIM_PWM_Stop(&htim8, TIM_CHANNEL_2);
-  (void)HAL_TIMEx_PWMN_Stop(&htim8, TIM_CHANNEL_2);
   __HAL_TIM_SET_COMPARE(&htim8, TIM_CHANNEL_2, 0U);
 
-  /* 4. 安全关断充电、回充、预放电等高危及测试回路 */
+  /* 4. 安全关断充电、回充、预放电、外设与泄放散热风扇等回路 */
   HAL_GPIO_WritePin(BAT_CHARGE_MOS_GPIO_Port, BAT_CHARGE_MOS_Pin, POWER_SWITCH_OFF);
   HAL_GPIO_WritePin(BAT1_RECHARGE_MOS_GPIO_Port, BAT1_RECHARGE_MOS_Pin, POWER_SWITCH_OFF);
   HAL_GPIO_WritePin(BAT2_RECHARGE_MOS_GPIO_Port, BAT2_RECHARGE_MOS_Pin, POWER_SWITCH_OFF);
   HAL_GPIO_WritePin(BAT1_PRE_DISCHARGE_MOS_GPIO_Port, BAT1_PRE_DISCHARGE_MOS_Pin, POWER_SWITCH_OFF);
   HAL_GPIO_WritePin(BAT2_PRE_DISCHARGE_MOS_GPIO_Port, BAT2_PRE_DISCHARGE_MOS_Pin, POWER_SWITCH_OFF);
+  HAL_GPIO_WritePin(PERIPHERAL_PRE_DISCHARGE_GPIO_Port, PERIPHERAL_PRE_DISCHARGE_Pin, POWER_SWITCH_OFF);
   HAL_GPIO_WritePin(PERIPHERAL_POWER_GPIO_Port, PERIPHERAL_POWER_Pin, POWER_SWITCH_OFF);
+  Power_SetReleaseFan(0U);
 
   /* 5. 关键保持：维持上位机 12V (PA7) 和声光 24V (PC4) 隔离 DCDC 开启 (低电平使能) */
   Power_SetDcdc12V(1U);

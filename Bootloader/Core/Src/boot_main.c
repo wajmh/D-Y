@@ -20,25 +20,25 @@ void Boot_Safety_GPIO_Init(void)
   __HAL_RCC_GPIOD_CLK_ENABLE();
 
   /* 默认电平拉低 */
-  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5 | GPIO_PIN_6, GPIO_PIN_RESET);
   HAL_GPIO_WritePin(GPIOA, GPIO_PIN_7, POWER_DCDC_OFF); /* PA7: 12V 使能关断 (Active-Low，拉高关断) */
   HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6 | GPIO_PIN_7 | GPIO_PIN_9 | GPIO_PIN_10 | GPIO_PIN_11 | GPIO_PIN_12, GPIO_PIN_RESET);
-  HAL_GPIO_WritePin(GPIOC, GPIO_PIN_2 | GPIO_PIN_10 | GPIO_PIN_11 | GPIO_PIN_12 | GPIO_PIN_13 | GPIO_PIN_15, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOC, GPIO_PIN_2 | GPIO_PIN_5 | GPIO_PIN_7 | GPIO_PIN_10 | GPIO_PIN_11 | GPIO_PIN_12 | GPIO_PIN_13 | GPIO_PIN_15, GPIO_PIN_RESET);
   HAL_GPIO_WritePin(GPIOC, GPIO_PIN_4, POWER_DCDC_OFF); /* PC4: 24V 使能关断 (Active-Low，拉高关断) */
 
-  /* 1. 安全关断 GPIOA: PA5 (外设供电), PA7 (12V 使能) */
-  GPIO_InitStruct.Pin = GPIO_PIN_5 | GPIO_PIN_7;
+  /* 1. 安全关断 GPIOA: PA5 (外设供电), PA6 (外设预放电), PA7 (12V 使能) */
+  GPIO_InitStruct.Pin = GPIO_PIN_5 | GPIO_PIN_6 | GPIO_PIN_7;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
-  /* 2. 安全关断 GPIOB: PB6 (Bat1放电), PB7 (Bat1回充), PB9 (Bat1预放电), PB10 (总充电), PB11 (泄放2), PB12 (泄放1) */
+  /* 2. 安全关断 GPIOB: PB6 (Bat1放电), PB7 (Bat1回充), PB9 (Bat1预放电), PB10 (总充电), PB11/PB12 (兼容旧版泄放) */
   GPIO_InitStruct.Pin = GPIO_PIN_6 | GPIO_PIN_7 | GPIO_PIN_9 | GPIO_PIN_10 | GPIO_PIN_11 | GPIO_PIN_12;
   HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 
-  /* 3. 安全关断 GPIOC: PC4 (24V使能), PC10 (Bat2回充), PC11 (Bat2放电), PC12 (Bat2预放电), PC13 (蜂鸣器), PC15 (红灯), PC2 (绿灯) */
-  GPIO_InitStruct.Pin = GPIO_PIN_2 | GPIO_PIN_4 | GPIO_PIN_10 | GPIO_PIN_11 | GPIO_PIN_12 | GPIO_PIN_13 | GPIO_PIN_15;
+  /* 3. 安全关断 GPIOC: PC4 (24V使能), PC5 (泄放风扇), PC7 (TIM8_CH2泄放), PC10 (Bat2回充), PC11 (Bat2放电), PC12 (Bat2预放电), PC13 (蜂鸣器), PC15 (红灯), PC2 (绿灯) */
+  GPIO_InitStruct.Pin = GPIO_PIN_2 | GPIO_PIN_4 | GPIO_PIN_5 | GPIO_PIN_7 | GPIO_PIN_10 | GPIO_PIN_11 | GPIO_PIN_12 | GPIO_PIN_13 | GPIO_PIN_15;
   HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
 
   /* 4. PC14 配置为蓝灯指示，Bootloader 启动初始点亮 */
@@ -65,9 +65,9 @@ void Boot_Warm_GPIO_Init(uint8_t batMask)
   HAL_GPIO_WritePin(GPIOC, GPIO_PIN_11, ((batMask & 0x02U) != 0U) ? POWER_SWITCH_ON : POWER_SWITCH_OFF);
 
   /* 其余危险回路关断 */
-  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5 | GPIO_PIN_6, GPIO_PIN_RESET);
   HAL_GPIO_WritePin(GPIOB, GPIO_PIN_7 | GPIO_PIN_9 | GPIO_PIN_10 | GPIO_PIN_11 | GPIO_PIN_12, GPIO_PIN_RESET);
-  HAL_GPIO_WritePin(GPIOC, GPIO_PIN_2 | GPIO_PIN_10 | GPIO_PIN_12 | GPIO_PIN_13 | GPIO_PIN_15, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOC, GPIO_PIN_2 | GPIO_PIN_5 | GPIO_PIN_7 | GPIO_PIN_10 | GPIO_PIN_12 | GPIO_PIN_13 | GPIO_PIN_15, GPIO_PIN_RESET);
 
   /* PC14 蓝灯点亮指示进入 Bootloader 升级模式 */
   HAL_GPIO_WritePin(GPIOC, GPIO_PIN_14, GPIO_PIN_SET);
@@ -76,13 +76,13 @@ void Boot_Warm_GPIO_Init(uint8_t batMask)
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
 
-  GPIO_InitStruct.Pin = GPIO_PIN_5 | GPIO_PIN_7;
+  GPIO_InitStruct.Pin = GPIO_PIN_5 | GPIO_PIN_6 | GPIO_PIN_7;
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
   GPIO_InitStruct.Pin = GPIO_PIN_6 | GPIO_PIN_7 | GPIO_PIN_9 | GPIO_PIN_10 | GPIO_PIN_11 | GPIO_PIN_12;
   HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 
-  GPIO_InitStruct.Pin = GPIO_PIN_2 | GPIO_PIN_4 | GPIO_PIN_10 | GPIO_PIN_11 | GPIO_PIN_12 | GPIO_PIN_13 | GPIO_PIN_14 | GPIO_PIN_15;
+  GPIO_InitStruct.Pin = GPIO_PIN_2 | GPIO_PIN_4 | GPIO_PIN_5 | GPIO_PIN_7 | GPIO_PIN_10 | GPIO_PIN_11 | GPIO_PIN_12 | GPIO_PIN_13 | GPIO_PIN_14 | GPIO_PIN_15;
   HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
 }
 

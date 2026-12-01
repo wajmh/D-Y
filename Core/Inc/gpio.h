@@ -54,12 +54,14 @@ extern "C" {
 #define BAT_CHARGE_MOS_Pin                 GPIO_PIN_10  /* PB10: 单路总充电控制 MOS (直通 VBUS) */
 #define PERIPHERAL_POWER_GPIO_Port         GPIOA
 #define PERIPHERAL_POWER_Pin               GPIO_PIN_5   /* PA5: 外设供电 MOS */
+#define PERIPHERAL_PRE_DISCHARGE_GPIO_Port GPIOA
+#define PERIPHERAL_PRE_DISCHARGE_Pin       GPIO_PIN_6   /* PA6: 外设预放电 MOS (开启 PA5 前预放 500ms) */
 
-/* ==================== 反电势吸收保护 (TIM8 互补 PWM) ==================== */
+/* ==================== 反电势吸收保护 (TIM8_CH2 单路 PWM) 与散热风扇 ==================== */
 #define BACK_EMF_ABSORB_CH2_GPIO_Port      GPIOC
-#define BACK_EMF_ABSORB_CH2_Pin            GPIO_PIN_7   /* PC7: TIM8_CH2 泄放2 MOS (Q27) */
-#define BACK_EMF_ABSORB_CH2N_GPIO_Port     GPIOB
-#define BACK_EMF_ABSORB_CH2N_Pin           GPIO_PIN_0   /* PB0: TIM8_CH2N 泄放1 MOS (Q7) */
+#define BACK_EMF_ABSORB_CH2_Pin            GPIO_PIN_7   /* PC7: TIM8_CH2 泄放 MOS */
+#define RELEASE_FAN_GPIO_Port              GPIOC
+#define RELEASE_FAN_Pin                    GPIO_PIN_5   /* PC5: 泄放电路散热风扇 (高电平使能) */
 
 /* ==================== 板载 3.3V 独立状态指示灯 (V1.3 新增) ==================== */
 #define BOARD_LED2_GPIO_Port               GPIOB
@@ -94,6 +96,11 @@ extern "C" {
 /* 默认按高电平打开 MOS；如果硬件是低电平有效，需要改这里 */
 #define POWER_SWITCH_ON                    GPIO_PIN_SET
 #define POWER_SWITCH_OFF                   GPIO_PIN_RESET
+/* 泄放散热风扇电平定义：高电平使能 */
+#define POWER_FAN_ON                       GPIO_PIN_SET
+#define POWER_FAN_OFF                      GPIO_PIN_RESET
+/* 泄放结束后风扇延时散热时长，单位 ms */
+#define POWER_RELEASE_FAN_COOLDOWN_MS      30000U
 /* 急停有效电平：常开触点接 GND，按下接地拉低为 0 (GPIO_PIN_RESET)，旋转释放被内部上拉为 1 */
 #define POWER_ESTOP_ACTIVE_STATE           GPIO_PIN_RESET
 #define POWER_ESTOP_DEBOUNCE_MS            30U
@@ -105,6 +112,9 @@ extern "C" {
 /* 主放电 MOS 打开后预充 MOS 延时关闭时间（重叠导通缓冲），单位 ms */
 #define POWER_PRE_DISCHARGE_OVERLAP_MS     200U
 #define POWER_PRE_DISCHARGE_DELAY          POWER_PRE_DISCHARGE_OVERLAP_MS
+/* 外设预放电等待时间与主外设 MOS 重叠导通时间，单位 ms */
+#define POWER_PERIPHERAL_PRE_DISCHARGE_DELAY_MS   500U
+#define POWER_PERIPHERAL_PRE_DISCHARGE_OVERLAP_MS 200U
 /* CAN 超过该时间未收到状态帧时，认为电池通信掉线 */
 #define POWER_BATTERY_CAN_TIMEOUT_MS       2000U
 /* 双电池回充 MOS 切换阈值，两个电池压差超过该值时只开高电压电池回充 */
@@ -126,13 +136,12 @@ extern "C" {
 #define POWER_BATTERY_CURRENT_MIN_SHARE    0.10f
 
 /* 反电势吸收泄放功能总使能开关：1 为启用，0 为软件完全关闭 (关闭时 TIM8 输出强制钳位拉低且锁定状态为 0) */
-#define POWER_VBUS_RELEASE_ENABLE          0U
+#define POWER_VBUS_RELEASE_ENABLE          1U
 
-/* VBUS 泄放动作阈值：放电模式下超过 85V 通过 TIM8 互补 PWM (50%) 开启交替斩波泄放；回落至 84V 关闭 (1V滞回防抖)
- * 【说明】：当 POWER_VBUS_RELEASE_ENABLE 为 0 时，底层强制关闭 TIM8 并硬件钳位拉低，以下阈值常驻不生效 */
-#define POWER_VBUS_RELEASE_OPEN_VOLTAGE    999.0f
-#define POWER_VBUS_RELEASE_CLOSE_VOLTAGE   999.0f
-#define POWER_VBUS_RELEASE_PWM_DUTY        50U   /* PWM 占空比 50% */
+/* VBUS 泄放动作阈值：放电模式下超过 83V 通过 TIM8_CH2 单路 PWM (50%) 开启斩波泄放；回落至 82V 关闭 (1V滞回防抖) */
+#define POWER_VBUS_RELEASE_OPEN_VOLTAGE    83.0f
+#define POWER_VBUS_RELEASE_CLOSE_VOLTAGE   82.0f
+#define POWER_VBUS_RELEASE_PWM_DUTY        50U   /* PWM 占空比 50% (调试后可按需调整) */
 
 /* 母线异常断开欠压检测阈值与消抖时间 */
 #define POWER_VBUS_UNDER_VOLTAGE_THRESHOLD 30.0f /* 放电态母线电压低于 30V 判定为电池异常断开/失电 */
@@ -191,7 +200,7 @@ extern "C" {
  * 2: 稳压电源接 BAT2 接口（执行预充 400ms -> 导通 BAT2 主放电 MOS 上电至 VBUS）
  * 0: 稳压电源直接接 VBUS 母线端（保持双电池 MOS 全部关断，直接进行 VBUS 采样泄放）
  */
-#define POWER_TEST_BENCH_SUPPLY_MODE          0
+#define POWER_TEST_BENCH_SUPPLY_MODE          1
 #define POWER_TEST_SUPPLY_INPUT_CHANNEL       1U
 
 /* USER CODE END Private defines */
@@ -209,6 +218,8 @@ extern volatile uint8_t bat2_discharge_mos_state;
 extern volatile uint8_t bat2_recharge_mos_state;
 extern volatile uint8_t bat2_pre_discharge_mos_state;
 extern volatile uint8_t peripheral_power_state;
+extern volatile uint8_t peripheral_pre_discharge_state;
+extern volatile uint8_t release_fan_state;
 extern volatile uint8_t back_emf_absorb_state;
 extern volatile uint8_t back_emf_absorb_1_state;
 extern volatile uint8_t back_emf_absorb_2_state;
@@ -232,6 +243,7 @@ uint8_t Power_GetAuxPowerStatusMask(void);
 /* 辅助外设控制 API */
 void Power_SetDcdc12V(uint8_t enable);
 void Power_SetDcdc24V(uint8_t enable);
+void Power_SetReleaseFan(uint8_t enable);
 void Power_SetRgyLed(uint8_t r, uint8_t g, uint8_t y);
 void Power_SetRgbLed(uint8_t r, uint8_t g, uint8_t b);
 void Power_SetBuzzer(uint8_t on);

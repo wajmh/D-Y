@@ -39,6 +39,14 @@ typedef enum
   POWER_WORK_MODE_CHARGE
 } PowerWorkMode_t;
 
+typedef enum
+{
+  POWER_PERIPHERAL_STATE_OFF = 0,
+  POWER_PERIPHERAL_STATE_PRE_DISCHARGE,
+  POWER_PERIPHERAL_STATE_OVERLAP,
+  POWER_PERIPHERAL_STATE_ON
+} PowerPeripheralState_t;
+
 typedef struct
 {
   PowerBatteryState_t state;
@@ -48,6 +56,11 @@ static PowerBatteryControl_t battery1Control = {POWER_BATTERY_STATE_OFF};
 static PowerBatteryControl_t battery2Control = {POWER_BATTERY_STATE_OFF};
 static uint8_t dischargeModeEnabled = 0U;
 static PowerWorkMode_t powerWorkMode = POWER_WORK_MODE_DISCHARGE;
+static PowerPeripheralState_t peripheralPowerState = POWER_PERIPHERAL_STATE_OFF;
+static uint32_t peripheralPreDischargeStartTick = 0U;
+static uint32_t peripheralOverlapStartTick = 0U;
+static uint8_t releaseFanCooldownActive = 0U;
+static uint32_t releaseFanCooldownStartTick = 0U;
 static uint8_t powerPreDischargeBatteryIndex = 0U;
 static uint8_t backEmfAbsorbReleased = 0U;
 static uint32_t battery1PreDischargeStartTick = 0U;
@@ -78,6 +91,8 @@ volatile uint8_t bat2_discharge_mos_state = 0U;
 volatile uint8_t bat2_recharge_mos_state = 0U;
 volatile uint8_t bat2_pre_discharge_mos_state = 0U;
 volatile uint8_t peripheral_power_state = 0U;
+volatile uint8_t peripheral_pre_discharge_state = 0U;
+volatile uint8_t release_fan_state = 0U;
 volatile uint8_t back_emf_absorb_state = 0U;
 volatile uint8_t back_emf_absorb_1_state = 0U;
 volatile uint8_t back_emf_absorb_2_state = 0U;
@@ -99,6 +114,7 @@ static void Power_SetRechargeMos(uint8_t mask);
 static void Power_SetChargeMos(uint8_t mask, uint8_t battery1Present, uint8_t battery2Present);
 static void Power_UpdateChargeMode(uint8_t battery1Present, uint8_t battery2Present);
 static void Power_UpdatePeripheralPower(uint8_t battery1Present, uint8_t battery2Present);
+static void Power_UpdateReleaseFan(uint8_t releaseActive);
 static void Power_StartBattery1PreDischarge(void);
 static void Power_StartBattery2PreDischarge(void);
 static void Power_FinishBattery1PreDischarge(void);
@@ -120,7 +136,9 @@ static uint8_t g_hotBootBatMask = 0U;
 /* Configure GPIO                                                             */
 /*----------------------------------------------------------------------------*/
 /* USER CODE BEGIN 1 */
-
+/* 注意：STM32CubeMX 重新生成代码时会覆盖 MX_GPIO_Init() 开头的热启动分支，
+ * 重新生成后务必保留 MX_GPIO_Init() 首部的 Power_IsHotBoot() 判断，防止 IAP 热升级掉电。
+ */
 /* USER CODE END 1 */
 
 /** Configure pins as
@@ -149,10 +167,10 @@ void MX_GPIO_Init(void)
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOC, GPIO_PIN_13|GPIO_PIN_14|GPIO_PIN_15|GPIO_PIN_2
-                          |GPIO_PIN_10|GPIO_PIN_11|GPIO_PIN_12, GPIO_PIN_RESET);
+                          |GPIO_PIN_5|GPIO_PIN_10|GPIO_PIN_11|GPIO_PIN_12, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5|GPIO_PIN_6, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOA, GPIO_PIN_7, GPIO_PIN_SET);
@@ -165,16 +183,18 @@ void MX_GPIO_Init(void)
                           |GPIO_PIN_7|GPIO_PIN_9, GPIO_PIN_RESET);
 
   /*Configure GPIO pins : PC13 PC14 PC15 PC2
-                           PC4 PC10 PC11 PC12 */
+                           PC4 PC5 PC10 PC11
+                           PC12 */
   GPIO_InitStruct.Pin = GPIO_PIN_13|GPIO_PIN_14|GPIO_PIN_15|GPIO_PIN_2
-                          |GPIO_PIN_4|GPIO_PIN_10|GPIO_PIN_11|GPIO_PIN_12;
+                          |GPIO_PIN_4|GPIO_PIN_5|GPIO_PIN_10|GPIO_PIN_11
+                          |GPIO_PIN_12;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : PA5 PA7 */
-  GPIO_InitStruct.Pin = GPIO_PIN_5|GPIO_PIN_7;
+  /*Configure GPIO pins : PA5 PA6 PA7 */
+  GPIO_InitStruct.Pin = GPIO_PIN_5|GPIO_PIN_6|GPIO_PIN_7;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
@@ -224,6 +244,8 @@ void Power_UpdateGpioDebugStates(void)
   }
 
   peripheral_power_state = (HAL_GPIO_ReadPin(PERIPHERAL_POWER_GPIO_Port, PERIPHERAL_POWER_Pin) == POWER_SWITCH_ON) ? 1U : 0U;
+  peripheral_pre_discharge_state = (HAL_GPIO_ReadPin(PERIPHERAL_PRE_DISCHARGE_GPIO_Port, PERIPHERAL_PRE_DISCHARGE_Pin) == POWER_SWITCH_ON) ? 1U : 0U;
+  release_fan_state = (HAL_GPIO_ReadPin(RELEASE_FAN_GPIO_Port, RELEASE_FAN_Pin) == POWER_FAN_ON) ? 1U : 0U;
   dcdc_12v_state = (HAL_GPIO_ReadPin(DCDC_EN_12V_GPIO_Port, DCDC_EN_12V_Pin) == POWER_DCDC_ON) ? 1U : 0U;
   dcdc_24v_state = (HAL_GPIO_ReadPin(DCDC_EN_24V_GPIO_Port, DCDC_EN_24V_Pin) == POWER_DCDC_ON) ? 1U : 0U;
 #if (!POWER_VBUS_RELEASE_ENABLE)
@@ -233,7 +255,7 @@ void Power_UpdateGpioDebugStates(void)
 #else
   back_emf_absorb_2_state = (((htim8.Instance->BDTR & TIM_BDTR_MOE) != 0U) &&
                              (__HAL_TIM_GET_COMPARE(&htim8, TIM_CHANNEL_2) > 0U)) ? 1U : 0U;
-  back_emf_absorb_1_state = back_emf_absorb_2_state;
+  back_emf_absorb_1_state = 0U; /* 原 PB0 互补泄放通道在 A10T04 已停用，保留变量仅作调试接口兼容 */
   back_emf_absorb_state = back_emf_absorb_2_state;
 #endif
 }
@@ -288,13 +310,17 @@ void Power_AllMosOff(void)
   HAL_GPIO_WritePin(BAT2_RECHARGE_MOS_GPIO_Port, BAT2_RECHARGE_MOS_Pin, POWER_SWITCH_OFF);
   HAL_GPIO_WritePin(BAT2_PRE_DISCHARGE_MOS_GPIO_Port, BAT2_PRE_DISCHARGE_MOS_Pin, POWER_SWITCH_OFF);
 
-  /* 反电势吸收泄放关闭：无条件禁用 TIM8 主输出 (MOE) 并将占空比置 0，两路输出硬件拉低至 GND */
+  /* 反电势吸收泄放关闭：无条件禁用 TIM8 主输出 (MOE) 并将占空比置 0，PC7 输出硬件拉低至 GND */
   __HAL_TIM_MOE_DISABLE_UNCONDITIONALLY(&htim8);
   __HAL_TIM_SET_COMPARE(&htim8, TIM_CHANNEL_2, 0U);
   back_emf_absorb_1_state = 0U;
   back_emf_absorb_2_state = 0U;
   back_emf_absorb_state = 0U;
   backEmfAbsorbReleased = 0U;
+  Power_SetReleaseFan(0U);
+  releaseFanCooldownActive = 0U;
+  releaseFanCooldownStartTick = 0U;
+  release_fan_state = 0U;
 
   powerPreDischargeBatteryIndex = 0U;
   battery1Control.state = POWER_BATTERY_STATE_OFF;
@@ -308,7 +334,13 @@ void Power_AllMosOff(void)
   chargeSingleSwitchedOnce = 0U;
   vbusLowVoltageStartTick = 0U;
   vbusLowVoltageDetected = 0U;
+  HAL_GPIO_WritePin(PERIPHERAL_PRE_DISCHARGE_GPIO_Port, PERIPHERAL_PRE_DISCHARGE_Pin, POWER_SWITCH_OFF);
   HAL_GPIO_WritePin(PERIPHERAL_POWER_GPIO_Port, PERIPHERAL_POWER_Pin, POWER_SWITCH_OFF);
+  peripheralPowerState = POWER_PERIPHERAL_STATE_OFF;
+  peripheralPreDischargeStartTick = 0U;
+  peripheralOverlapStartTick = 0U;
+  peripheral_pre_discharge_state = 0U;
+  peripheral_power_state = 0U;
   Power_SetDcdc12V(0U);
   Power_SetDcdc24V(0U);
 }
@@ -325,6 +357,11 @@ HAL_StatusTypeDef Power_EnterDischargeMode(void)
   chargeReplyLastTxTick = HAL_GetTick();
   vbusLowVoltageStartTick = 0U;
   vbusLowVoltageDetected = 0U;
+  peripheralPowerState = POWER_PERIPHERAL_STATE_OFF;
+  peripheralPreDischargeStartTick = 0U;
+  peripheralOverlapStartTick = 0U;
+  releaseFanCooldownActive = 0U;
+  releaseFanCooldownStartTick = 0U;
 
   if (g_isHotBoot != 0U)
   {
@@ -591,6 +628,11 @@ void Power_ExitDischargeMode(void)
   chargeReplyLastTxTick = HAL_GetTick();
   vbusLowVoltageStartTick = 0U;
   vbusLowVoltageDetected = 0U;
+  peripheralPowerState = POWER_PERIPHERAL_STATE_OFF;
+  peripheralPreDischargeStartTick = 0U;
+  peripheralOverlapStartTick = 0U;
+  releaseFanCooldownActive = 0U;
+  releaseFanCooldownStartTick = 0U;
   Power_AllMosOff();
 }
 
@@ -599,12 +641,13 @@ void Power_UpdateVbusPowerRelease(void)
 #if (!POWER_VBUS_RELEASE_ENABLE)
   uint8_t prevAbsorbState = back_emf_absorb_state;
 
-  /* 软件完全关闭泄放功能：无条件关闭 TIM8 主输出 (MOE) 并将占空比置 0，PC7/PB0 硬件强制拉低至 GND */
+  /* 软件完全关闭泄放功能：无条件关闭 TIM8 主输出 (MOE) 并将占空比置 0，PC7 硬件强制拉低至 GND */
   __HAL_TIM_MOE_DISABLE_UNCONDITIONALLY(&htim8);
   __HAL_TIM_SET_COMPARE(&htim8, TIM_CHANNEL_2, 0U);
   back_emf_absorb_2_state = 0U;
   back_emf_absorb_1_state = 0U;
   back_emf_absorb_state = 0U;
+  Power_UpdateReleaseFan(0U);
 
   /* 泄放状态跳变时立即同步更新声光报警指示 */
   if (prevAbsorbState != back_emf_absorb_state)
@@ -616,12 +659,12 @@ void Power_UpdateVbusPowerRelease(void)
   uint8_t prevAbsorbState = back_emf_absorb_state;
 
   /*
-   * 反电势吸收保护控制规则 (PC7/PB0 TIM8_CH2/CH2N 互补 PWM 50% 斩波泄放)：
+   * 反电势吸收保护控制规则 (PC7 TIM8_CH2 单路 PWM 50% 斩波泄放)：
    * 1. 仅当系统处于放电工作模式（任一电池处于主放电态 POWER_BATTERY_STATE_DISCHARGE）时才允许泄放；
    * 2. 当 VBUS 电压超过 85.0V (POWER_VBUS_RELEASE_OPEN_VOLTAGE) 时，
-   *    通过 TIM8 通道 2 开启互补 PWM (PC7/PB0) 进行 50% 占空比控流泄放；
+   *    通过 TIM8 通道 2 (PC7) 开启单路 PWM 进行 50% 占空比控流泄放，并同步开启 PC5 散热风扇；
    * 3. 当 VBUS 电压回落至 84.0V (POWER_VBUS_RELEASE_CLOSE_VOLTAGE，1V 滞回防抖)
-   *    或退出放电模式时，关断 TIM8 PWM 泄放输出。
+   *    或退出放电模式时，关断 TIM8 PWM 泄放输出，PC5 风扇继续延时散热 30s 后关闭。
    */
 #if POWER_TEST_BENCH_SUPPLY_MODE
   /* 稳压电源测试模式：直接使能泄放判定，不受电池放电状态机限制（兼容 BAT1 输入或 VBUS 直接注电） */
@@ -635,7 +678,9 @@ void Power_UpdateVbusPowerRelease(void)
   {
     if (currentVbus >= POWER_VBUS_RELEASE_OPEN_VOLTAGE)
     {
-      __HAL_TIM_SET_COMPARE(&htim8, TIM_CHANNEL_2, POWER_VBUS_RELEASE_PWM_DUTY);
+      _Static_assert(POWER_VBUS_RELEASE_PWM_DUTY <= 100U, "POWER_VBUS_RELEASE_PWM_DUTY must be <= 100");
+      uint32_t compare = ((__HAL_TIM_GET_AUTORELOAD(&htim8) + 1U) * POWER_VBUS_RELEASE_PWM_DUTY) / 100U;
+      __HAL_TIM_SET_COMPARE(&htim8, TIM_CHANNEL_2, compare);
       __HAL_TIM_MOE_ENABLE(&htim8);
       back_emf_absorb_2_state = 1U;
     }
@@ -654,8 +699,9 @@ void Power_UpdateVbusPowerRelease(void)
     back_emf_absorb_2_state = 0U;
   }
 
-  back_emf_absorb_1_state = back_emf_absorb_2_state;
+  back_emf_absorb_1_state = 0U;
   back_emf_absorb_state = back_emf_absorb_2_state;
+  Power_UpdateReleaseFan(back_emf_absorb_state);
 
   /* 泄放状态跳变时立即同步更新声光报警指示 */
   if (prevAbsorbState != back_emf_absorb_state)
@@ -1412,44 +1458,108 @@ static void Power_UpdatePeripheralPower(uint8_t battery1Present, uint8_t battery
 {
   (void)battery1Present;
   (void)battery2Present;
+  uint32_t now = HAL_GetTick();
+  uint8_t needPower = ((battery1Control.state == POWER_BATTERY_STATE_DISCHARGE) ||
+                       (battery2Control.state == POWER_BATTERY_STATE_DISCHARGE) ||
+                       (powerWorkMode == POWER_WORK_MODE_CHARGE)) ? 1U : 0U;
 
   /*
-   * 外设供电 MOS（PA5）控制规则：
-   * 电池进入预充电（POWER_BATTERY_STATE_PRE_DISCHARGE）时直接打开外设供电 MOS，
-   * 并在主放电（POWER_BATTERY_STATE_DISCHARGE）或充电模式（POWER_WORK_MODE_CHARGE）下持续保持导通；
-   * 仅当双路电池均关闭且非充电模式时关闭外设供电。
+   * 外设预放电 (PA6) 与外设主供电 MOS (PA5) 串行分阶段控制规则：
+   * 1. 当至少一路电池进入主放电态或处于充电模式（VBUS 已稳定建压）时启动外设上电；
+   * 2. 先开启 PA6 预放电持续 500ms；
+   * 3. 500ms 到期后开启 PA5 主外设放电，保持 PA6 重叠导通 200ms 后关闭 PA6；
+   * 4. 动力条件丧失时立即关闭 PA6 与 PA5 并复位状态机。
    */
-  if ((battery1Control.state == POWER_BATTERY_STATE_PRE_DISCHARGE) ||
-      (battery1Control.state == POWER_BATTERY_STATE_DISCHARGE) ||
-      (battery2Control.state == POWER_BATTERY_STATE_PRE_DISCHARGE) ||
-      (battery2Control.state == POWER_BATTERY_STATE_DISCHARGE) ||
-      (powerWorkMode == POWER_WORK_MODE_CHARGE))
+  if (needPower != 0U)
   {
-    HAL_GPIO_WritePin(PERIPHERAL_POWER_GPIO_Port, PERIPHERAL_POWER_Pin, POWER_SWITCH_ON);
-  }
-  else
-  {
-    HAL_GPIO_WritePin(PERIPHERAL_POWER_GPIO_Port, PERIPHERAL_POWER_Pin, POWER_SWITCH_OFF);
-  }
+    switch (peripheralPowerState)
+    {
+      case POWER_PERIPHERAL_STATE_OFF:
+        HAL_GPIO_WritePin(PERIPHERAL_POWER_GPIO_Port, PERIPHERAL_POWER_Pin, POWER_SWITCH_OFF);
+        HAL_GPIO_WritePin(PERIPHERAL_PRE_DISCHARGE_GPIO_Port, PERIPHERAL_PRE_DISCHARGE_Pin, POWER_SWITCH_ON);
+        peripheralPreDischargeStartTick = now;
+        peripheralOverlapStartTick = 0U;
+        peripheralPowerState = POWER_PERIPHERAL_STATE_PRE_DISCHARGE;
+        break;
 
-  /*
-   * 12V/24V 隔离 DCDC（PA7/PC4）控制规则：
-   * 仅当母线切实有动力来源时开启 DCDC，待母线上电后再给小脑（12V）与声光面板（24V）通电：
-   * 1. 至少有一路电池实际处于主放电工作状态 (POWER_BATTERY_STATE_DISCHARGE)；
-   * 2. 或处于充电模式 (POWER_WORK_MODE_CHARGE)，外部充电桩已为母线供电。
-   */
-  if ((battery1Control.state == POWER_BATTERY_STATE_DISCHARGE) ||
-      (battery2Control.state == POWER_BATTERY_STATE_DISCHARGE) ||
-      (powerWorkMode == POWER_WORK_MODE_CHARGE))
-  {
+      case POWER_PERIPHERAL_STATE_PRE_DISCHARGE:
+        HAL_GPIO_WritePin(PERIPHERAL_PRE_DISCHARGE_GPIO_Port, PERIPHERAL_PRE_DISCHARGE_Pin, POWER_SWITCH_ON);
+        HAL_GPIO_WritePin(PERIPHERAL_POWER_GPIO_Port, PERIPHERAL_POWER_Pin, POWER_SWITCH_OFF);
+        if ((now - peripheralPreDischargeStartTick) >= POWER_PERIPHERAL_PRE_DISCHARGE_DELAY_MS)
+        {
+          HAL_GPIO_WritePin(PERIPHERAL_POWER_GPIO_Port, PERIPHERAL_POWER_Pin, POWER_SWITCH_ON);
+          peripheralOverlapStartTick = now;
+          peripheralPowerState = POWER_PERIPHERAL_STATE_OVERLAP;
+        }
+        break;
+
+      case POWER_PERIPHERAL_STATE_OVERLAP:
+        HAL_GPIO_WritePin(PERIPHERAL_POWER_GPIO_Port, PERIPHERAL_POWER_Pin, POWER_SWITCH_ON);
+        if ((now - peripheralOverlapStartTick) >= POWER_PERIPHERAL_PRE_DISCHARGE_OVERLAP_MS)
+        {
+          HAL_GPIO_WritePin(PERIPHERAL_PRE_DISCHARGE_GPIO_Port, PERIPHERAL_PRE_DISCHARGE_Pin, POWER_SWITCH_OFF);
+          peripheralPowerState = POWER_PERIPHERAL_STATE_ON;
+        }
+        else
+        {
+          HAL_GPIO_WritePin(PERIPHERAL_PRE_DISCHARGE_GPIO_Port, PERIPHERAL_PRE_DISCHARGE_Pin, POWER_SWITCH_ON);
+        }
+        break;
+
+      case POWER_PERIPHERAL_STATE_ON:
+      default:
+        HAL_GPIO_WritePin(PERIPHERAL_PRE_DISCHARGE_GPIO_Port, PERIPHERAL_PRE_DISCHARGE_Pin, POWER_SWITCH_OFF);
+        HAL_GPIO_WritePin(PERIPHERAL_POWER_GPIO_Port, PERIPHERAL_POWER_Pin, POWER_SWITCH_ON);
+        break;
+    }
+
     Power_SetDcdc12V(1U);
     Power_SetDcdc24V(1U);
-    Power_TriggerBootBeep();  
+    Power_TriggerBootBeep();
   }
   else
   {
+    HAL_GPIO_WritePin(PERIPHERAL_PRE_DISCHARGE_GPIO_Port, PERIPHERAL_PRE_DISCHARGE_Pin, POWER_SWITCH_OFF);
+    HAL_GPIO_WritePin(PERIPHERAL_POWER_GPIO_Port, PERIPHERAL_POWER_Pin, POWER_SWITCH_OFF);
+    peripheralPowerState = POWER_PERIPHERAL_STATE_OFF;
+    peripheralPreDischargeStartTick = 0U;
+    peripheralOverlapStartTick = 0U;
     Power_SetDcdc12V(0U);
     Power_SetDcdc24V(0U);
+  }
+}
+
+void Power_SetReleaseFan(uint8_t enable)
+{
+  HAL_GPIO_WritePin(RELEASE_FAN_GPIO_Port, RELEASE_FAN_Pin, (enable != 0U) ? POWER_FAN_ON : POWER_FAN_OFF);
+}
+
+static void Power_UpdateReleaseFan(uint8_t releaseActive)
+{
+  uint32_t now = HAL_GetTick();
+
+  if (releaseActive != 0U)
+  {
+    Power_SetReleaseFan(1U);
+    releaseFanCooldownActive = 1U;
+    releaseFanCooldownStartTick = now;
+  }
+  else if (releaseFanCooldownActive != 0U)
+  {
+    if ((now - releaseFanCooldownStartTick) >= POWER_RELEASE_FAN_COOLDOWN_MS)
+    {
+      Power_SetReleaseFan(0U);
+      releaseFanCooldownActive = 0U;
+      releaseFanCooldownStartTick = 0U;
+    }
+    else
+    {
+      Power_SetReleaseFan(1U);
+    }
+  }
+  else
+  {
+    Power_SetReleaseFan(0U);
   }
 }
 
@@ -1469,7 +1579,6 @@ static void Power_StartBattery1PreDischarge(void)
   HAL_GPIO_WritePin(BAT_CHARGE_MOS_GPIO_Port, BAT_CHARGE_MOS_Pin, POWER_SWITCH_OFF);
   HAL_GPIO_WritePin(BAT1_DISCHARGE_MOS_GPIO_Port, BAT1_DISCHARGE_MOS_Pin, POWER_SWITCH_OFF);
   HAL_GPIO_WritePin(BAT1_RECHARGE_MOS_GPIO_Port, BAT1_RECHARGE_MOS_Pin, POWER_SWITCH_OFF);
-  HAL_GPIO_WritePin(PERIPHERAL_POWER_GPIO_Port, PERIPHERAL_POWER_Pin, POWER_SWITCH_ON);
   HAL_GPIO_WritePin(BAT1_PRE_DISCHARGE_MOS_GPIO_Port, BAT1_PRE_DISCHARGE_MOS_Pin, POWER_SWITCH_ON);
 
   battery1PreDischargeStartTick = HAL_GetTick();
@@ -1482,7 +1591,6 @@ static void Power_StartBattery2PreDischarge(void)
   HAL_GPIO_WritePin(BAT_CHARGE_MOS_GPIO_Port, BAT_CHARGE_MOS_Pin, POWER_SWITCH_OFF);
   HAL_GPIO_WritePin(BAT2_DISCHARGE_MOS_GPIO_Port, BAT2_DISCHARGE_MOS_Pin, POWER_SWITCH_OFF);
   HAL_GPIO_WritePin(BAT2_RECHARGE_MOS_GPIO_Port, BAT2_RECHARGE_MOS_Pin, POWER_SWITCH_OFF);
-  HAL_GPIO_WritePin(PERIPHERAL_POWER_GPIO_Port, PERIPHERAL_POWER_Pin, POWER_SWITCH_ON);
   HAL_GPIO_WritePin(BAT2_PRE_DISCHARGE_MOS_GPIO_Port, BAT2_PRE_DISCHARGE_MOS_Pin, POWER_SWITCH_ON);
 
   battery2PreDischargeStartTick = HAL_GetTick();
@@ -1966,11 +2074,11 @@ void Power_HotBootGpioInit(uint8_t batMask)
   HAL_GPIO_WritePin(GPIOC, GPIO_PIN_2, GPIO_PIN_SET);    /* 恢复绿灯指示正常工作态 */
 #endif
   HAL_GPIO_WritePin(GPIOC, GPIO_PIN_11, ((batMask & 0x02U) != 0U) ? POWER_SWITCH_ON : POWER_SWITCH_OFF);
-  HAL_GPIO_WritePin(GPIOC, GPIO_PIN_10 | GPIO_PIN_12 | GPIO_PIN_13 | GPIO_PIN_14 | GPIO_PIN_15, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOC, GPIO_PIN_5 | GPIO_PIN_10 | GPIO_PIN_12 | GPIO_PIN_13 | GPIO_PIN_14 | GPIO_PIN_15, GPIO_PIN_RESET);
 
-  /* GPIOA: PA7 (12V DCDC, 低使能), PA5 (外设供电, 关) */
+  /* GPIOA: PA7 (12V DCDC, 低使能), PA5/PA6 (外设供电与预放电, 关) */
   HAL_GPIO_WritePin(GPIOA, GPIO_PIN_7, POWER_DCDC_ON); /* 保持 12V DCDC 持续不断电 (Active Low) */
-  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5 | GPIO_PIN_6, GPIO_PIN_RESET);
 
   /* GPIOB: PB6 (Bat1主放电, 高开), 板载 LED2/LED3 置默认电平, 其余关 */
   HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, ((batMask & 0x01U) != 0U) ? POWER_SWITCH_ON : POWER_SWITCH_OFF);
@@ -1982,10 +2090,10 @@ void Power_HotBootGpioInit(uint8_t batMask)
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
 
   GPIO_InitStruct.Pin = GPIO_PIN_13 | GPIO_PIN_14 | GPIO_PIN_15 | GPIO_PIN_2
-                        | GPIO_PIN_4 | GPIO_PIN_10 | GPIO_PIN_11 | GPIO_PIN_12;
+                        | GPIO_PIN_4 | GPIO_PIN_5 | GPIO_PIN_10 | GPIO_PIN_11 | GPIO_PIN_12;
   HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
 
-  GPIO_InitStruct.Pin = GPIO_PIN_5 | GPIO_PIN_7;
+  GPIO_InitStruct.Pin = GPIO_PIN_5 | GPIO_PIN_6 | GPIO_PIN_7;
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
   GPIO_InitStruct.Pin = LED2_Pin | LED3_Pin | GPIO_PIN_10 | GPIO_PIN_6 | GPIO_PIN_7 | GPIO_PIN_9;
