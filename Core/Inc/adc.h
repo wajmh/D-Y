@@ -36,7 +36,7 @@ extern ADC_HandleTypeDef hadc2;
 
 /* USER CODE BEGIN Private defines */
 
-#define ADC_REFERENCE_VOLTAGE                         3.26f
+#define ADC_REFERENCE_VOLTAGE                         3.29f
 #define ADC_MAX_RAW_VALUE                             4095.0f
 
 /* VBUS 分压电阻：R10(30k) + R9(30k) + R54(47k) = 107kΩ，R52(2kΩ) */
