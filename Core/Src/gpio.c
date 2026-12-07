@@ -704,7 +704,7 @@ static void Power_MaintainChargeModeVbusPower(uint8_t battery1Present, uint8_t b
    * 充电模式下仅维持单路在位且开启放电按钮（BMS 明确允许放电）的电池主放电 MOS 导通，为 VBUS 供电以驱动 DCDC 保障小脑（RK3588）稳定运行。
    * 严禁双路放电 MOS 同时导通，杜绝两块电池在 VBUS 放电母线上硬并联产生跨母线倒灌短路环流！
    * 维持供电的电池保持 DISCHARGE 状态（保小脑运行不断电）；
-   * 未供电的电池设为 OFF，退出充电后并网放电时需经过标准预放电软启动流程。
+   * 未供电的电池设为 OFF，退出充电后若已有电池在 DISCHARGE 态且母线正常 (>= 30V)，则免预充直接并网；若无电池供电，则走标准预放电软启动流程。
    */
   if (bat1CanSupply && bat2CanSupply)
   {
@@ -1553,7 +1553,18 @@ static void Power_UpdateBattery1Path(uint8_t present)
   {
     if (powerPreDischargeBatteryIndex == 0U)
     {
-      Power_StartBattery1PreDischarge();
+      if (battery2Control.state == POWER_BATTERY_STATE_DISCHARGE)
+      {
+        /* 电池 2 已在主放电态且预充重叠已结束：禁止再开预充 MOS，确认母线已建压 (>= 30V) 后直接并网 */
+        if (ADC_GetVbusVoltage() >= POWER_VBUS_UNDER_VOLTAGE_THRESHOLD)
+        {
+          Power_EnableBattery1DischargePath();
+        }
+      }
+      else
+      {
+        Power_StartBattery1PreDischarge();
+      }
     }
   }
   else if (battery1Control.state == POWER_BATTERY_STATE_PRE_DISCHARGE)
@@ -1590,7 +1601,18 @@ static void Power_UpdateBattery2Path(uint8_t present)
   {
     if (powerPreDischargeBatteryIndex == 0U)
     {
-      Power_StartBattery2PreDischarge();
+      if (battery1Control.state == POWER_BATTERY_STATE_DISCHARGE)
+      {
+        /* 电池 1 已在主放电态且预充重叠已结束：禁止再开预充 MOS，确认母线已建压 (>= 30V) 后直接并网 */
+        if (ADC_GetVbusVoltage() >= POWER_VBUS_UNDER_VOLTAGE_THRESHOLD)
+        {
+          Power_EnableBattery2DischargePath();
+        }
+      }
+      else
+      {
+        Power_StartBattery2PreDischarge();
+      }
     }
   }
   else if (battery2Control.state == POWER_BATTERY_STATE_PRE_DISCHARGE)
