@@ -200,7 +200,7 @@ extern "C" {
  * 2: 稳压电源接 BAT2 接口（执行预充 400ms -> 导通 BAT2 主放电 MOS 上电至 VBUS）
  * 0: 稳压电源直接接 VBUS 母线端（保持双电池 MOS 全部关断，直接进行 VBUS 采样泄放）
  */
-#define POWER_TEST_BENCH_SUPPLY_MODE          1
+#define POWER_TEST_BENCH_SUPPLY_MODE          0
 #define POWER_TEST_SUPPLY_INPUT_CHANNEL       1U
 
 /* USER CODE END Private defines */
