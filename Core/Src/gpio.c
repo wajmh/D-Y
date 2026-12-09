@@ -935,7 +935,7 @@ void Power_UpdateStatusIndicators(void)
   /* ==================== 1. 指示灯控制决策 ====================
    * 指示灯完全由小脑下发的功能码控制；若通信超时或功能码为 0 则全灭 (OFF)。
    * 硬件特性：仅有红(PC15)、绿(PC2)、黄(PC14)三色独立通道，无法混色 (无白光)。
-   * 单片机本地安全告警由板载 LED2/LED3 与蜂鸣器处理，不占用外部三色灯。
+   * 单片机本地安全告警仅由板载 LED2/LED3 处理，不占用外部三色灯与报警器。
    */
   uint8_t funcCode = FDCAN_GetRgbFunctionCode();
 
@@ -1030,21 +1030,11 @@ void Power_UpdateStatusIndicators(void)
   }
 
   /* ==================== 2. 蜂鸣器控制决策 ====================
-   * 1. 绝对最高硬件安全优先级：反电势吸收泄放激活 (VBUS >= 85V)，强制蜂鸣器长鸣报警
-   * 2. 本地底层安全告警：电池掉线/异常 (battery1AlarmStatus != NORMAL) 或 CAN Bus-Off，强制 Alarm 报警 (上位机无法覆盖静音)
-   * 3. 小脑控制模式 (若未被调试屏蔽且指令有效)
-   * 4. 本地开机提示音模式
+   * 1. 小脑控制模式 (若未被调试屏蔽且指令有效)：完全由小脑通过 CAN2 0x04600000 Byte 1 控制
+   * 2. 本地开机提示音模式：仅在开机主放电通路就绪后短鸣 90ms，其余时间静音
+   * 注：反电势吸收泄放与本地底层安全故障仅驱动板载 LED2/LED3 与 CAN 上报，不再触发报警器
    */
-  if (back_emf_absorb_state != 0U)
-  {
-    outBuzzer = 1U;
-  }
-  else if (Power_IsLocalFaultAlarmActive() != 0U)
-  {
-    /* 本地底层安全告警：电池掉线/异常或 CAN Bus-Off，强制启动 Alarm 报警器，小脑下发关指令无法覆盖 */
-    outBuzzer = 1U;
-  }
-  else if (FDCAN_IsRkBuzzerActive() != 0U)
+  if (FDCAN_IsRkBuzzerActive() != 0U)
   {
     /* 小脑接管蜂鸣器：硬件具备自激间隔鸣叫特性，MCU 仅需输出 0(关) 或 1(开) */
     outBuzzer = (FDCAN_GetRkAlarmState() != 0U) ? 1U : 0U;
